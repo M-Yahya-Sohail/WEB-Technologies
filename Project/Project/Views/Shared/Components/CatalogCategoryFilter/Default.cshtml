@@ -1,0 +1,20 @@
+﻿@model Project.Models.CatalogCategoryFilterViewModel
+
+<select class="form-select"
+        name="category"
+        aria-label="Filter by category">
+
+    <option value=""
+            selected="@(string.IsNullOrEmpty(Model.SelectedCategory))">
+        All categories
+    </option>
+
+    @foreach (var category in Model.Categories)
+    {
+        <option value="@category"
+                selected="@(category == Model.SelectedCategory)">
+            @category
+        </option>
+    }
+
+</select>

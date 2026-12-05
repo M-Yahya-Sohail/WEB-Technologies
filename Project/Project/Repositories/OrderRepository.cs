@@ -1,24 +1,29 @@
 ﻿using System.Data;
 using Dapper;
 using Microsoft.Data.SqlClient;
+using Project.Data;
 using Project.Models;
 
 namespace Project.Repositories;
 
-public class OrderRepository : IOrderRepository
+public class OrderRepository : Repository<Order>, IOrderRepository
 {
     private readonly string _connectionString;
 
-    public OrderRepository(IConfiguration configuration)
+    public OrderRepository(
+        ApplicationDbContext context,
+        IConfiguration configuration) : base(context)
     {
         _connectionString =
             configuration.GetConnectionString("DefaultConnection")
-            ?? throw new InvalidOperationException("Connection string missing.");
+            ?? throw new InvalidOperationException(
+                "Connection string missing.");
     }
 
     public async Task<int?> CheckoutAsync(string userId)
     {
         using var connection = new SqlConnection(_connectionString);
+
         await connection.OpenAsync();
 
         using var transaction =
@@ -33,7 +38,9 @@ public class OrderRepository : IOrderRepository
             "WHERE c.UserId = @UserId ORDER BY p.Id";
 
         var items = (await connection.QueryAsync<CartItemViewModel>(
-            cartQuery, new { UserId = userId }, transaction)).ToList();
+            cartQuery,
+            new { UserId = userId },
+            transaction)).ToList();
 
         if (items.Count == 0 ||
             items.Any(i => !i.IsActive ||
@@ -101,6 +108,7 @@ public class OrderRepository : IOrderRepository
             transaction);
 
         transaction.Commit();
+
         return orderId;
     }
 
@@ -120,10 +128,13 @@ public class OrderRepository : IOrderRepository
         using var connection = new SqlConnection(_connectionString);
 
         using var results = await connection.QueryMultipleAsync(
-            query, new { UserId = userId });
+            query,
+            new { UserId = userId });
 
         var orders = (await results.ReadAsync<OrderViewModel>()).ToList();
-        var items = (await results.ReadAsync<OrderItem>()).ToLookup(i => i.OrderId);
+
+        var items = (await results.ReadAsync<OrderItem>())
+            .ToLookup(i => i.OrderId);
 
         foreach (var order in orders)
             order.Items = items[order.Id].ToList();
@@ -131,14 +142,18 @@ public class OrderRepository : IOrderRepository
         return orders;
     }
 
-    public async Task CompleteAsync(int id)
+    public async Task<string?> CompleteAsync(int id)
     {
         string query =
-            "UPDATE Orders SET Status = 'Completed' " +
+            "UPDATE Orders " +
+            "SET Status = 'Completed' " +
+            "OUTPUT INSERTED.UserId " +
             "WHERE Id = @Id AND Status = 'Pending'";
 
         using var connection = new SqlConnection(_connectionString);
 
-        await connection.ExecuteAsync(query, new { Id = id });
+        return await connection.QuerySingleOrDefaultAsync<string>(
+            query,
+            new { Id = id });
     }
 }

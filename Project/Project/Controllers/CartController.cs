@@ -4,6 +4,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.AspNetCore.Mvc;
 using Project.Models;
 using Project.Repositories;
+using Project.Services;
 
 namespace Project.Controllers;
 
@@ -12,26 +13,44 @@ public class CartController : Controller
 {
     private readonly ICartRepository _cart;
     private readonly IOrderRepository _orders;
+    private readonly IProductRepository _products;
     private readonly UserManager<ApplicationUser> _users;
+    private readonly INotificationService _notifications;
+    private readonly ILogger<CartController> _logger;
 
-    public CartController( ICartRepository cart, UserManager<ApplicationUser> users, IOrderRepository orders)
+    public CartController(
+        ICartRepository cart,
+        UserManager<ApplicationUser> users,
+        IOrderRepository orders,
+        IProductRepository products,
+        INotificationService notifications,
+        ILogger<CartController> logger)
     {
         _cart = cart;
         _users = users;
         _orders = orders;
+        _products = products;
+        _notifications = notifications;
+        _logger = logger;
     }
 
     public async Task<IActionResult> Index()
     {
         string userId = _users.GetUserId(User)!;
+
         return View(await _cart.GetAsync(userId));
     }
 
     [HttpPost]
-    public async Task<IActionResult> Add(int productId, int quantity = 1)
+    public async Task<IActionResult> Add(
+        int productId,
+        int quantity = 1)
     {
         bool saved = await _cart.SetQuantityAsync(
-            _users.GetUserId(User)!, productId, quantity, true);
+            _users.GetUserId(User)!,
+            productId,
+            quantity,
+            true);
 
         TempData["Message"] = saved
             ? "Product added to cart."
@@ -41,10 +60,15 @@ public class CartController : Controller
     }
 
     [HttpPost]
-    public async Task<IActionResult> Update(int productId, int quantity)
+    public async Task<IActionResult> Update(
+        int productId,
+        int quantity)
     {
         bool saved = await _cart.SetQuantityAsync(
-            _users.GetUserId(User)!, productId, quantity, false);
+            _users.GetUserId(User)!,
+            productId,
+            quantity,
+            false);
 
         TempData["Message"] = saved
             ? "Quantity updated."
@@ -56,20 +80,25 @@ public class CartController : Controller
     [HttpPost]
     public async Task<IActionResult> Remove(int productId)
     {
-        await _cart.RemoveAsync(_users.GetUserId(User)!, productId);
+        await _cart.RemoveAsync(
+            _users.GetUserId(User)!,
+            productId);
 
         TempData["Message"] = "Product removed.";
+
         return RedirectToAction(nameof(Index));
     }
 
     [HttpPost]
     public async Task<IActionResult> Checkout()
     {
+        string userId = _users.GetUserId(User)!;
+
         int? orderId;
 
         try
         {
-            orderId = await _orders.CheckoutAsync(_users.GetUserId(User)!);
+            orderId = await _orders.CheckoutAsync(userId);
         }
         catch (SqlException ex) when (ex.Number == 1205)
         {
@@ -85,6 +114,29 @@ public class CartController : Controller
                 "Your cart is empty or stock has changed. Review your items.";
 
             return RedirectToAction(nameof(Index));
+        }
+
+        _products.ClearCache();
+
+        var customer = await _users.GetUserAsync(User);
+
+        string customerName =
+            customer?.FullName
+            ?? User.Identity?.Name
+            ?? "A customer";
+
+        try
+        {
+            await _notifications.NotifyAdminsNewOrderAsync(
+                orderId.Value,
+                customerName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Could not send SignalR notification for order {OrderId}.",
+                orderId.Value);
         }
 
         TempData["Message"] =

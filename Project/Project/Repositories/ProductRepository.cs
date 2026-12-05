@@ -1,107 +1,110 @@
-﻿using Dapper;
-using Microsoft.Data.SqlClient;
+﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Project.Data;
 using Project.Models;
 
 namespace Project.Repositories;
 
-public class ProductRepository : IProductRepository
+public class ProductRepository : Repository<Product>, IProductRepository
 {
-    private readonly string _connectionString;
+    private readonly ApplicationDbContext _context;
+    private readonly IMemoryCache _cache;
 
-    public ProductRepository(IConfiguration configuration)
+    private const string ActiveProductsCacheKey =
+        "StationeryHub_ActiveProducts";
+
+    public ProductRepository(
+        ApplicationDbContext context,
+        IMemoryCache cache) : base(context)
     {
-        _connectionString =
-            configuration.GetConnectionString("DefaultConnection")
-            ?? throw new InvalidOperationException("Connection string missing.");
+        _context = context;
+        _cache = cache;
     }
 
-    public async Task<List<Product>> GetAllAsync()
+    public async Task<List<Product>> SearchAsync(
+        string? search,
+        string? category)
     {
-        using var connection = new SqlConnection(_connectionString);
 
-        var products = await connection.QueryAsync<Product>(
-            "SELECT * FROM Products ORDER BY Id DESC");
+        var activeProducts = await _cache.GetOrCreateAsync(
+            ActiveProductsCacheKey,
+            async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow =
+                    TimeSpan.FromMinutes(5);
 
-        return products.ToList();
+                return await _context.Products
+                    .AsNoTracking()
+                    .Where(p => p.IsActive)
+                    .OrderByDescending(p => p.Id)
+                    .ToListAsync();
+            });
+
+        activeProducts ??= new List<Product>();
+
+        IEnumerable<Product> result = activeProducts;
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            search = search.Trim();
+
+            result = result.Where(p =>
+                p.Name.Contains(
+                    search,
+                    StringComparison.OrdinalIgnoreCase)
+                ||
+                p.Description.Contains(
+                    search,
+                    StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            category = category.Trim();
+
+            result = result.Where(p =>
+                p.Category.Equals(
+                    category,
+                    StringComparison.OrdinalIgnoreCase));
+        }
+
+        return result.Select(CloneProduct).ToList();
     }
 
-    public async Task<Product?> GetByIdAsync(int id)
+    public void ClearCache()
     {
-        using var connection = new SqlConnection(_connectionString);
-
-        return await connection.QuerySingleOrDefaultAsync<Product>(
-            "SELECT * FROM Products WHERE Id = @Id",
-            new { Id = id });
-    }
-
-    public async Task AddAsync(Product product)
-    {
-        using var connection = new SqlConnection(_connectionString);
-
-        await connection.ExecuteAsync("""
-            INSERT INTO Products
-                (Name, Category, Description, Price, Stock,
-                 ImageUrl, ImageAlt, IsActive)
-            VALUES
-                (@Name, @Category, @Description, @Price, @Stock,
-                 @ImageUrl, @ImageAlt, @IsActive)
-            """, product);
-    }
-
-    public async Task<bool> UpdateAsync(Product product)
-    {
-        using var connection = new SqlConnection(_connectionString);
-
-        var affected = await connection.ExecuteAsync("""
-            UPDATE Products
-            SET Name = @Name,
-                Category = @Category,
-                Description = @Description,
-                Price = @Price,
-                Stock = @Stock,
-                ImageUrl = @ImageUrl,
-                ImageAlt = @ImageAlt,
-                IsActive = @IsActive
-            WHERE Id = @Id
-            """, product);
-
-        return affected == 1;
+        _cache.Remove(ActiveProductsCacheKey);
     }
 
     public async Task ArchiveAsync(int id)
     {
-        using var connection = new SqlConnection(_connectionString);
+        var product = await GetByIdAsync(id);
 
-        await connection.ExecuteAsync(
-            "UPDATE Products SET IsActive = 0 WHERE Id = @Id",
-            new { Id = id });
+        if (product == null)
+            return;
+
+        product.IsActive = false;
+
+        Update(product);
+
+        await SaveAsync();
+
+        ClearCache();
     }
-    public async Task<List<Product>> SearchAsync(string? search, string? category)
+
+    private static Product CloneProduct(Product product)
     {
-        string query =
-            "SELECT * FROM Products " +
-            "WHERE IsActive = 1 " +
-            "AND (@Search IS NULL " +
-            "OR CHARINDEX(@Search, Name) > 0 " +
-            "OR CHARINDEX(@Search, Description) > 0) " +
-            "AND (@Category IS NULL OR Category = @Category) " +
-            "ORDER BY Id DESC";
-
-        using (SqlConnection connection =
-            new SqlConnection(_connectionString))
+        return new Product
         {
-            var products = await connection.QueryAsync<Product>(
-                query,
-                new
-                {
-                    Search = string.IsNullOrWhiteSpace(search)
-                        ? null : search.Trim(),
-
-                    Category = string.IsNullOrWhiteSpace(category)
-                        ? null : category.Trim()
-                });
-
-            return products.ToList();
-        }
+            Id = product.Id,
+            Name = product.Name,
+            Category = product.Category,
+            Description = product.Description,
+            Price = product.Price,
+            Stock = product.Stock,
+            ImageUrl = product.ImageUrl,
+            ImageAlt = product.ImageAlt,
+            IsActive = product.IsActive
+        };
     }
 }
